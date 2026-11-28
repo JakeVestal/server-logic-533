@@ -1,0 +1,6 @@
+# Local only. None of these belong in a deploy.
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.mcp.json

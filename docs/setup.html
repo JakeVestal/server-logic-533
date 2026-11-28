@@ -107,7 +107,7 @@
       <a href="https://github.com/JakeVestal/server-logic-533">the repo</a>.
       <code>SETUP.md</code> is this same record.
       <code>LAYOUT.md</code> is the path list.
-      <code>PATCHES.txt</code> is how a change gets into the repo.
+      <code>CLAUDE.md</code> is how we work on the repo.
     </p>
     <p class="note">
       This page names paths and secret names. It does not contain tokens,
@@ -126,11 +126,11 @@
         </tr>
         <tr>
           <td class="k">Sanji, CT 200</td>
-          <td>Unprivileged LXC. Runs IB Gateway through IBC on a virtual display, fetches daily bars, writes <code>price_history.json</code> to each student repo, and upserts the same bars into Robin.</td>
+          <td>Unprivileged LXC. Runs IB Gateway through IBC on a virtual display, fetches daily bars, writes <code>price_history.json</code> to each student repo. It does not write to Robin. Order resolution will run here and is not built yet.</td>
         </tr>
         <tr>
           <td class="k">Robin, CT 201</td>
-          <td>Postgres. Database name <code>robin</code>. One shared price table. Sanji is the writer. Students, later, get a read-only role.</td>
+          <td>Postgres. Database name <code>robin</code>. Instruments, daily bars, and option tables. The LSEG loader on Luffy is the writer. Students, later, get a read-only role.</td>
         </tr>
         <tr>
           <td class="k">This repo</td>
@@ -145,9 +145,11 @@
 
     <h2 id="clock">What is on a clock</h2>
     <p>
-      One cron job. No systemd timer, and neither GitHub workflow has a
-      <code>schedule</code>. The line is not in git. On a host whose clock
-      is America/New_York it is:
+      One cron job on Luffy runs the price job. The line is not in git.
+      Separately, the GitHub workflow <code>oi-plots.yml</code> (Nightly OI
+      refresh) runs on its own schedule at 03:00 UTC on GitHub, not on
+      Luffy, and uses the same LSEG login as the Luffy scripts.
+      On a host whose clock is America/New_York, the cron line is:
     </p>
 <pre><code>0 16 * * 1-5 /opt/trading/update_price_history.sh >> /var/log/update-price-history.log 2>&1</code></pre>
     <p>
@@ -158,7 +160,7 @@
     </p>
     <p>These are not on a clock. They run because something else happened:</p>
     <ul>
-      <li>Deploy to Luffy, on a push to <code>main</code> that touches <code>server_files/</code> or <code>host_files/</code>.</li>
+      <li>Deploy to Luffy, on a push to <code>main</code> that touches <code>server_files/</code>, <code>host_files/</code>, or <code>robin/</code>.</li>
       <li>Luffy status, at the end of a price run that gets that far, after a successful deploy, or from the Actions button. A weekend or holiday exit does not call it. The triggers are listed again under the dashboard mark.</li>
       <li>Pages rebuilds when that workflow pushes <code>docs/status.json</code>.</li>
     </ul>
@@ -173,8 +175,8 @@
       <li>It sets <code>ExistingSessionDetectedAction=primary</code> in the IBC config on CT 200. Gateway then takes the IB session. A phone that is already logged in is disconnected.</li>
       <li>As the <code>ibgateway</code> user, it starts <code>Xvfb :99</code> and <code>/opt/ibc/gatewaystart.sh</code>. Gateway is the paper account and listens on port <code>4002</code>. The wait is up to 300 seconds.</li>
       <li><code>/opt/trading/venv/bin/python /opt/trading/update_prices.py</code> runs inside CT 200. Client id is 1. Bar size is <code>1 day</code>.</li>
-      <li>For each entry in <code>/opt/trading/student_repos.json</code>, Sanji reads that repo's <code>price_history.json</code> with that repo's token. A missing file is seeded with one of the built-in contracts. For each contract it asks Gateway for missing NYSE sessions in the last 30 days, not only the days after the newest bar. The request overlaps two extra days, because a one-day daily request often comes back empty. A contract with nothing missing in that window is skipped. Changed files are pushed. The commit message starts with <code>Update price history</code>.</li>
-      <li>The same bars are upserted into Robin. The password is the contents of <code>/opt/trading/robin_writer.password</code> inside CT 200. The host and port are the <code>ROBIN_HOST</code> and <code>ROBIN_PORT</code> constants in <code>server_files/update_prices.py</code>.</li>
+      <li>For each entry in <code>/opt/trading/student_repos.json</code>, Sanji reads that repo's <code>price_history.json</code> with that repo's token. A missing file is seeded with one of the built-in contracts. For each contract it asks Gateway for missing NYSE sessions in the last 30 days, not only the days after the newest bar. The request overlaps two extra days, because a one-day daily request often comes back empty. A contract with nothing missing in that window is skipped. Changed files are pushed. The commit message starts with <code>Update price history</code>. A student file with the wrong shape, a key that is not an integer conid, or a conid IB does not know is skipped with a warning in the summary. The other repos still run.</li>
+      <li>This job does not write to Robin. Robin's bars come from the LSEG loader on Luffy. See <code>LAYOUT.md</code>.</li>
       <li>A short result is written to <code>/opt/trading/price_run.json</code> inside CT 200. That file is not published.</li>
       <li>Gateway and Xvfb are stopped. The script prints leftovers and the Python summary.</li>
       <li>Deploy appends a call to <code>/opt/trading/publish_status.sh</code>. A failure there does not fail the price run. That script asks GitHub to run the Luffy status workflow. It does not start Gateway.</li>
@@ -293,8 +295,9 @@ chmod 600 /opt/trading/status_dispatch.token</code></pre>
     <h2>The two workflows</h2>
     <p>
       <a href="https://github.com/JakeVestal/server-logic-533/actions/workflows/deploy.yml">Deploy to Luffy</a>
-      runs on a push to <code>main</code> that touches <code>server_files/**</code>
-      or <code>host_files/**</code>. It joins Tailscale, SSHs to Luffy, runs
+      runs on a push to <code>main</code> that touches <code>server_files/**</code>,
+      <code>host_files/**</code>, or <code>robin/**</code>. A change under
+      <code>robin/</code> deploys but applies no SQL. It joins Tailscale, SSHs to Luffy, runs
       <code>git fetch</code> and <code>git reset --hard origin/main</code> in
       <code>/opt/server-logic-533</code>, then
       <code>host_files/deploy-server-logic.sh</code>.
@@ -377,15 +380,18 @@ pct exec 200 -- chmod 600 /opt/trading/robin_writer.password</code></pre>
     <h2>Rebuild Robin, CT 201</h2>
     <ol>
       <li>Unprivileged LXC with Postgres. Create a database named <code>robin</code>.</li>
-      <li>Give CT 200 a route to CT 201's Postgres port. Put that address and port in <code>ROBIN_HOST</code> and <code>ROBIN_PORT</code> in <code>server_files/update_prices.py</code>, then deploy.</li>
+      <li>Give CT 200 and Luffy a route to CT 201's Postgres port. The address and port are the <code>ROBIN_HOST</code> and <code>ROBIN_PORT</code> constants in <code>server_files/onboard.py</code> and in the LSEG scripts in <code>host_files/</code> (<code>lseg_dump_to_robin.py</code>, <code>nami_shopping_list.py</code>, <code>options_seeder.py</code>). Change them together, then deploy.</li>
       <li>From Luffy, after the repo is at <code>/opt/server-logic-533</code>, run <code>/opt/trading/apply_robin_schema.sh</code> once. It applies <code>robin/schema.sql</code> and prompts for the <code>robin_writer</code> password. Use the same password as the file on CT 200.</li>
-      <li><code>student_ro</code> can SELECT. <code>robin_writer</code> can SELECT, INSERT, and UPDATE. Neither password belongs in git. <code>student_ro</code> has no login password yet. The schema drops <code>price_bars</code> and <code>assets</code>. The apply script refuses when <code>price_bars</code> has rows.</li>
+      <li><code>student_ro</code> can SELECT. <code>robin_writer</code> can SELECT, INSERT, and UPDATE. Neither password belongs in git. <code>student_ro</code> has no login password yet. <code>schema.sql</code> creates what is missing and drops nothing. The apply script still refuses when <code>price_bars</code> has rows unless you pass <code>--force</code>. It applies only <code>schema.sql</code>. The migrations <code>robin/072-*.sql</code> through <code>robin/087-*.sql</code> were applied by hand with psql, in number order.</li>
     </ol>
     <p>
-      Tables: <code>assets</code> is one IB contract, keyed by conid.
-      <code>price_bars</code> is one daily bar per contract and session date.
-      Sanji writes <code>bar_size</code> as <code>1 day</code>.
-      There are no IV or Greeks columns.
+      Tables today: <code>instruments</code>, <code>vendor_ids</code> (IB conid
+      or LSEG RIC to instrument), <code>instrument_details</code>,
+      <code>daily_bars</code>, <code>equity_volatilities</code>,
+      <code>option_greeks</code> (empty), <code>tracked_underlyings</code>,
+      <code>admission_events</code>, <code>options_shopping_list</code>, and
+      <code>option_bars</code>. The legacy <code>assets</code> and
+      <code>price_bars</code> tables remain, and nothing writes to them now.
     </p>
 
     <h2>What must not be published</h2>

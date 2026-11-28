@@ -1,6 +1,6 @@
 # Setup — 533 trading system
 
-How to stand this system back up, and how it runs. This is the same record as [docs/setup.html](docs/setup.html). Paths are in [LAYOUT.md](LAYOUT.md). How a change gets into the repo is [PATCHES.txt](PATCHES.txt).
+How to stand this system back up, and how it runs. This is the same record as [docs/setup.html](docs/setup.html). Paths are in [LAYOUT.md](LAYOUT.md). How we work on the repo is [CLAUDE.md](CLAUDE.md).
 
 This file names paths and secret names. It does not contain tokens, passwords, private keys, or Tailscale auth keys. Those stay on the host or in GitHub Actions secrets. Do not paste them into git, into this file, or into a commit.
 
@@ -9,14 +9,14 @@ This file names paths and secret names. It does not contain tokens, passwords, p
 | Piece | What it is |
 |---|---|
 | Luffy | The Proxmox host. GitHub Actions reaches it over Tailscale, as root, by SSH. The repo is checked out at `/opt/server-logic-533`. Stable operator scripts live in `/opt/trading`. |
-| Sanji, CT 200 | Unprivileged LXC. Runs IB Gateway through IBC on a virtual display, fetches daily bars, writes `price_history.json` to each student repo, and upserts the same bars into Robin. |
-| Robin, CT 201 | Postgres. Database name `robin`. One shared price table. Sanji is the writer. Students, later, get a read-only role. |
+| Sanji, CT 200 | Unprivileged LXC. Runs IB Gateway through IBC on a virtual display, fetches daily bars, writes `price_history.json` to each student repo. It does not write to Robin. Order resolution will run here and is not built yet. |
+| Robin, CT 201 | Postgres. Database name `robin`. Instruments, daily bars, and option tables. The LSEG loader on Luffy is the writer. Students, later, get a read-only role. |
 | This repo | `server_files/` is what runs inside Sanji. `host_files/` is what runs on Luffy. `docs/` is the public site. `robin/schema.sql` is the database record. |
 | The site | GitHub Pages, from `docs/` on `main`. The dashboard reads `status.json`. The order menu is the student spec. Sanji does not resolve those orders yet. |
 
 ## What is on a clock
 
-One cron job. No systemd timer, and neither GitHub workflow has a `schedule`. The line is not in git. On a host whose clock is America/New_York it is:
+One cron job on Luffy runs the price job. The line is not in git. Separately, the GitHub workflow `oi-plots.yml` (Nightly OI refresh) runs on its own schedule at 03:00 UTC on GitHub, not on Luffy, and uses the same LSEG login as the Luffy scripts. On a host whose clock is America/New_York, the cron line is:
 
 ```
 0 16 * * 1-5 /opt/trading/update_price_history.sh >> /var/log/update-price-history.log 2>&1
@@ -26,7 +26,7 @@ If the host clock is UTC, use 21:00 UTC while the US is on standard time and 20:
 
 These are not on a clock. They run because something else happened:
 
-- Deploy to Luffy, on a push to `main` that touches `server_files/` or `host_files/`.
+- Deploy to Luffy, on a push to `main` that touches `server_files/`, `host_files/`, or `robin/`.
 - Luffy status, at the end of a price run that gets that far, after a successful deploy, or from the Actions button. A weekend or holiday exit does not call it.
 - Pages rebuilds when that workflow pushes `docs/status.json`.
 
@@ -39,8 +39,8 @@ The cron line above runs `/opt/trading/update_price_history.sh`.
 3. It sets `ExistingSessionDetectedAction=primary` in the IBC config on CT 200. Gateway then takes the IB session. A phone that is already logged in is disconnected.
 4. As the `ibgateway` user, it starts `Xvfb :99` and `/opt/ibc/gatewaystart.sh`. Gateway is the paper account and listens on port `4002`. The wait is up to 300 seconds.
 5. `/opt/trading/venv/bin/python /opt/trading/update_prices.py` runs inside CT 200. Client id is 1. Bar size is `1 day`.
-6. For each entry in `/opt/trading/student_repos.json`, Sanji reads that repo's `price_history.json` with that repo's token. A missing file is seeded with one of the built-in contracts. For each contract it asks Gateway for missing NYSE sessions in the last 30 days, not only the days after the newest bar. The request overlaps two extra days, because a one-day daily request often comes back empty. A contract with nothing missing in that window is skipped. Changed files are pushed. The commit message starts with `Update price history`.
-7. The same bars are upserted into Robin. The password is the contents of `/opt/trading/robin_writer.password` inside CT 200. The host and port are the `ROBIN_HOST` and `ROBIN_PORT` constants in `server_files/update_prices.py`.
+6. For each entry in `/opt/trading/student_repos.json`, Sanji reads that repo's `price_history.json` with that repo's token. A missing file is seeded with one of the built-in contracts. For each contract it asks Gateway for missing NYSE sessions in the last 30 days, not only the days after the newest bar. The request overlaps two extra days, because a one-day daily request often comes back empty. A contract with nothing missing in that window is skipped. Changed files are pushed. The commit message starts with `Update price history`. A student file with the wrong shape, a key that is not an integer conid, or a conid IB does not know is skipped with a warning in the summary. The other repos still run.
+7. This job does not write to Robin. Robin's bars come from the LSEG loader on Luffy. See LAYOUT.md.
 8. A short result is written to `/opt/trading/price_run.json` inside CT 200. That file is not published.
 9. Gateway and Xvfb are stopped. The script prints leftovers and the Python summary.
 10. The installed price script calls `/opt/trading/publish_status.sh` at the end. A failure there does not fail the price run. That script asks GitHub to run the Luffy status workflow. It does not start Gateway.
@@ -104,7 +104,7 @@ The JSON on CT 200 looks like this. The token here is a placeholder.
 
 ## The two workflows
 
-Deploy to Luffy runs on a push to `main` that touches `server_files/**` or `host_files/**`. It joins Tailscale, SSHs to Luffy, runs `git fetch` and `git reset --hard origin/main` in `/opt/server-logic-533`, then `host_files/deploy-server-logic.sh`.
+Deploy to Luffy runs on a push to `main` that touches `server_files/**`, `host_files/**`, or `robin/**`. A change under `robin/` deploys but applies no SQL. It joins Tailscale, SSHs to Luffy, runs `git fetch` and `git reset --hard origin/main` in `/opt/server-logic-533`, then `host_files/deploy-server-logic.sh`.
 
 Deploy does four things:
 
@@ -166,11 +166,11 @@ Then add students with `/opt/trading/add_repo.sh` after the first deploy has ins
 ## Rebuild Robin, CT 201
 
 1. Unprivileged LXC with Postgres. Create a database named `robin`.
-2. Give CT 200 a route to CT 201's Postgres port. Put that address and port in `ROBIN_HOST` and `ROBIN_PORT` in `server_files/update_prices.py`, then deploy.
+2. Give CT 200 and Luffy a route to CT 201's Postgres port. The address and port are the `ROBIN_HOST` and `ROBIN_PORT` constants in `server_files/onboard.py` and in the LSEG scripts in `host_files/` (`lseg_dump_to_robin.py`, `nami_shopping_list.py`, `options_seeder.py`). Change them together, then deploy.
 3. From Luffy, after the repo is at `/opt/server-logic-533`, run `/opt/trading/apply_robin_schema.sh` once. It applies `robin/schema.sql` and prompts for the `robin_writer` password. Use the same password as the file on CT 200.
-4. `student_ro` can SELECT. `robin_writer` can SELECT, INSERT, and UPDATE. Neither password belongs in git. `student_ro` has no login password yet. The schema drops `price_bars` and `assets`. The apply script refuses when `price_bars` has rows.
+4. `student_ro` can SELECT. `robin_writer` can SELECT, INSERT, and UPDATE. Neither password belongs in git. `student_ro` has no login password yet. `schema.sql` creates what is missing and drops nothing. The apply script still refuses when `price_bars` has rows unless you pass `--force`. It applies only `schema.sql`. The migrations `robin/072-*.sql` through `robin/087-*.sql` were applied by hand with psql, in number order.
 
-Tables today: `assets` is one IB contract, keyed by conid. `price_bars` is one daily bar per contract and session date. Sanji writes `bar_size` as `1 day`. There are no IV or Greeks columns.
+Tables today: `instruments`, `vendor_ids` (IB conid or LSEG RIC to instrument), `instrument_details`, `daily_bars`, `equity_volatilities`, `option_greeks` (empty), `tracked_underlyings`, `admission_events`, `options_shopping_list`, and `option_bars`. The legacy `assets` and `price_bars` tables remain, and nothing writes to them now.
 
 ## What must not be published
 

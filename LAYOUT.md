@@ -1,6 +1,6 @@
 # Trading stack layout
 
-Where things are. How to rebuild and how a market afternoon runs is [SETUP.md](SETUP.md) and [docs/setup.html](docs/setup.html). How a change gets into the repo is [PATCHES.txt](PATCHES.txt).
+Where things are. How to rebuild and how a market afternoon runs is [SETUP.md](SETUP.md) and [docs/setup.html](docs/setup.html). How we work on the repo is [CLAUDE.md](CLAUDE.md).
 
 ## Host (Luffy)
 
@@ -20,7 +20,9 @@ Where things are. How to rebuild and how a market afternoon runs is [SETUP.md](S
 
 | Path | What it is |
 |---|---|
-| `update_prices.py` | Deployed copy of `server_files/update_prices.py`. Daily bars, student repos, and the Robin upsert. |
+| `update_prices.py` | Deployed copy of `server_files/update_prices.py`. Daily IB bars to student repos. Does not touch Robin. |
+| `onboard.py` | Deployed copy of `server_files/onboard.py`. IB-based onboarding into Robin. Run by hand. |
+| `sanji/` | Deployed copy of `server_files/sanji/`. Order grammar. Nothing runs it yet. |
 | `student_repos.json` | Live subscription list. Mode 600. Not in git. |
 | `robin_writer.password` | Password for the Robin writer. Mode 600. Not in git. |
 | `price_run.json` | Last run summary. Not published. |
@@ -39,12 +41,23 @@ Gateway settings, `Jts/`, and IBC logs. The user is `ibgateway`.
 ## Container 201 (Robin)
 
 - Postgres database `robin`.
-- Sanji connects with `ROBIN_HOST` and `ROBIN_PORT` in `server_files/update_prices.py`, user `robin_writer`.
+- Address `192.168.1.202:5432`, user `robin_writer`. The `ROBIN_HOST` and `ROBIN_PORT` constants are in `server_files/onboard.py` and the LSEG scripts in `host_files/`.
 - `robin_writer` can SELECT, INSERT, and UPDATE.
 - `student_ro` can SELECT. It has no login password yet.
-- Schema record: `robin/schema.sql`. Apply once, by hand, with `/opt/trading/apply_robin_schema.sh`. Deploy does not apply it.
-- Tables today: `assets` (one IB contract, primary key `conid`) and `price_bars` (one OHLCV row per `conid`, `bar_size`, `bar_date`). `bar_size` is `1 day`. No IV or Greeks columns.
-- The apply script drops those two tables when they are empty, and refuses when `price_bars` has rows unless `--force` is passed.
+- Schema record: `robin/schema.sql`. Apply once, by hand, with `/opt/trading/apply_robin_schema.sh`. Deploy does not apply it. Later changes are migrations `robin/NNN-*.sql`, applied by hand with psql.
+- Tables today: `instruments`, `vendor_ids` (IB conid or LSEG RIC to instrument), `instrument_details`, `daily_bars`, `equity_volatilities`, `option_greeks` (empty), `tracked_underlyings`, `admission_events`, `options_shopping_list`, and `option_bars`. The legacy `assets` and `price_bars` tables remain, and nothing writes to them now.
+- `schema.sql` drops nothing. The apply script still refuses when `price_bars` has rows unless `--force` is passed.
+
+## Luffy host: LSEG pipeline
+
+These run on Luffy itself, not in a container, straight from the checkout at `/opt/server-logic-533/host_files/`. How the watcher, the options seeder, and Nami are started (systemd, cron, or by hand) is not recorded yet.
+
+| Path | What it is |
+|---|---|
+| `/opt/trading/lseg-venv/` | Python venv for the LSEG scripts: `lseg-data`, `pandas`, `psycopg`, `pytz`. |
+| `/opt/trading/lseg_app_key`, `lseg_username`, `lseg_password` | LSEG platform login, one value per file. Not in git. |
+| `/opt/trading/data_dump/` | Seed CSVs waiting to load. `processed/` holds the ones that loaded. |
+| `lseg-dump-watcher.service` | systemd unit from `host_files/`. Runs `watch_data_dump.sh`, which runs the loader when a seed CSV lands. |
 
 ## Repo
 
@@ -71,9 +84,23 @@ Gateway settings, `Jts/`, and IBC logs. The user is `ibgateway`.
 | `docs/.nojekyll` | Pages serves the files as they are. |
 | `.github/workflows/deploy.yml` | Deploy to Luffy. |
 | `.github/workflows/status.yml` | Luffy status. SSH action is `appleboy/ssh-action@v1.2.5`. |
-| `scripts/apply-latest-patch.sh` | Applies the next patch from `~/Downloads`. See PATCHES.txt. |
-| `patch-record.txt` | One applied patch filename per line. |
+| `server_files/onboard.py` | IB-based onboarding into Robin. Writes `daily_bars.adj_close` and `adj_factor`, which no migration creates. |
+| `server_files/sanji/orders.py` | Order grammar from `docs/order.html`: parse, validate, resolve expiry, strike, and limit, and the fill rule. Pure functions. |
+| `tests/` | Unit tests. `python3 -m unittest discover -s tests -v`. |
+| `host_files/lseg_dump_to_robin.py` | Loads seed CSVs from `data_dump` into Robin. |
+| `host_files/watch_data_dump.sh`, `host_files/lseg-dump-watcher.service` | Watcher that runs the loader. |
+| `host_files/seed_equity_and_identifiers.sh`, `.py` | LSEG equity seed. Writes CSVs to `data_dump`. |
+| `host_files/nami_shopping_list.py`, `.sh` | Nami. Builds `options_shopping_list` from LSEG chains. |
+| `host_files/options_seeder.py` | Loops over the shopping list and writes options CSVs to `data_dump`. |
+| `host_files/lseg_diag.py`, `host_files/lseg_quote_probe.py` | LSEG diagnostics. Read-only. |
+| `host_files/luffy_audit.sh` | Read-only snapshot of Luffy, CT 200, and Robin. |
+| `host_files/ibgateway_session.sh` | Gateway start and stop helpers. The afternoon job does not use them. |
+| `robin/NNN-*.sql` | Forward migrations, applied by hand. |
+| `nightly_refresh.py` | AAPL open-interest plots. Runs on GitHub Actions, not Luffy. |
+| `.github/workflows/oi-plots.yml` | Nightly OI refresh at 03:00 UTC. Uses the LSEG Actions secrets. |
+| `.github/workflows/pages.yml` | Pages deploy. |
+| `CLAUDE.md` | How we work on this repo. |
 
 ## Not in git
 
-`student_repos.json`, `robin_writer.password`, `github_token`, `status_dispatch.token`, the venv, the IBC config, and the cron line.
+`student_repos.json`, `robin_writer.password`, `github_token`, `status_dispatch.token`, the LSEG credential files, both venvs, `data_dump/`, the IBC config, and the cron line.

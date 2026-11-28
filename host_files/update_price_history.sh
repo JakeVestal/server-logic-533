@@ -11,7 +11,8 @@ IBG_USER=ibgateway
 LOG_DIR=/home/${IBG_USER}/ibc/logs
 MAX_WAIT_SECS=300   # 5 minutes for Gateway to become ready
 
-log() { echo "[$(date +'%H:%M:%S')] $*"; }
+# Date included so a failed afternoon can be found in the log by day.
+log() { echo "[$(date +'%Y-%m-%d %H:%M:%S %Z')] $*"; }
 
 # ---------------------------------------------------------------------------
 # Early exit on weekends and US market holidays (no Gateway start)

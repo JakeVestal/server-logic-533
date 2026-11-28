@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import base64
+import random
 import requests
 from datetime import datetime, timedelta, timezone
 from ib_insync import IB, Contract
@@ -218,6 +219,141 @@ def write_status(status):
     os.replace(tmp, PRICE_RUN_FILE)
 
 
+def update_contract(ib, conid, info, label, errors, status):
+    """Fetch missing daily bars for one tracked contract. True when history changed.
+
+    Failures are recorded and contained here, so one contract cannot stop
+    the rest of the repo or the repos after it.
+    """
+    try:
+        contract = Contract(conId=int(conid))
+    except (TypeError, ValueError):
+        status["warnings"].append(f"{label}: key {conid!r} is not an integer conid; skipped")
+        print(f"  WARNING: key {conid!r} is not an integer conid; skipped")
+        return False
+
+    history = info.get("price_history", {})
+    if not isinstance(history, dict):
+        history = {}
+        info["price_history"] = history
+    end = datetime.now()
+    today = end.date()
+    before = json.dumps(history, sort_keys=True)
+    try:
+        if not ib.qualifyContracts(contract):
+            status["warnings"].append(f"{label} {conid}: IB does not know this conid; skipped")
+            print(f"  WARNING: IB could not qualify {conid}; skipped")
+            return False
+        start = request_start(history, today)
+        if start is None:
+            print(f"  {conid}: up to date")
+            return False
+        span = (today - start).days + 1
+        if span > 365:
+            print(f"  {conid}: gap is {span} days; requesting the latest 365")
+            span = 365
+        print(f"  {conid}: requesting {span} day(s) ending {today}")
+        bars = ib.reqHistoricalData(
+            contract,
+            endDateTime=end,
+            durationStr=f"{span} D",
+            barSizeSetting=BAR_SIZE,
+            whatToShow="TRADES",
+            useRTH=True,
+            formatDate=1,
+        )
+        for bar in bars:
+            date_str = bar.date.strftime("%Y-%m-%d")
+            history[date_str] = {
+                "open": bar.open,
+                "high": bar.high,
+                "low": bar.low,
+                "close": bar.close,
+                "volume": bar.volume,
+            }
+        info["price_history"] = history
+        return json.dumps(history, sort_keys=True) != before
+    except Exception as exc:
+        status["github_ok"] = False
+        errors.append(f"{label} {conid}: price request failed")
+        print(f"  ERROR requesting {conid}: {exc}")
+        return False
+
+
+def process_repo(ib, owner, repo, token, errors, status):
+    """Read, update, and push one repo's price_history.json.
+
+    Returns the list of asset labels when a push happened, else None.
+    """
+    label = f"{owner}/{repo}"
+    sha = None
+    try:
+        data, sha = get_file(owner, repo, "price_history.json", token)
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code == 404:
+            symbol, conid, name = random.choice(SEED_CONIDS)
+            print(f"  no price_history.json — seeding with {symbol} ({conid}, {name})")
+            data = {
+                str(conid): {
+                    "tracked": True,
+                    "name": name,
+                    "price_history": {},
+                }
+            }
+        else:
+            print(f"  ERROR reading price_history.json: {exc}")
+            status["github_ok"] = False
+            errors.append(f"{label}: read failed")
+            return None
+    except Exception as exc:
+        print(f"  ERROR reading price_history.json: {exc}")
+        status["github_ok"] = False
+        errors.append(f"{label}: read failed")
+        return None
+
+    # The student can edit this file. A wrong shape is their problem to fix,
+    # so it is a warning for that repo, not a failure of the whole run.
+    if not isinstance(data, dict):
+        status["warnings"].append(f"{label}: price_history.json is not a JSON object; skipped")
+        print("  WARNING: price_history.json is not a JSON object; skipped")
+        return None
+
+    changed = False
+    for conid, info in data.items():
+        if not isinstance(info, dict):
+            status["warnings"].append(f"{label}: entry {conid!r} is not an object; skipped")
+            print(f"  WARNING: entry {conid!r} is not an object; skipped")
+            continue
+        if not info.get("tracked"):
+            continue
+        if update_contract(ib, conid, info, label, errors, status):
+            changed = True
+
+    if not changed:
+        print("  no GitHub update needed")
+        return None
+
+    updated = json.dumps(data, indent=2)
+    try:
+        put_file(
+            owner, repo, "price_history.json", updated, sha,
+            f"Update price history {datetime.now():%Y-%m-%d}",
+            token,
+        )
+    except Exception as exc:
+        status["github_ok"] = False
+        errors.append(f"{label}: push failed")
+        print(f"  ERROR pushing: {exc}")
+        return None
+    print("  pushed updated price_history.json")
+    status["repos_pushed"] += 1
+    assets = []
+    for cid, info in data.items():
+        nm = info.get("name", "") if isinstance(info, dict) else ""
+        assets.append(f"{cid} ({nm})" if nm else cid)
+    return assets
+
+
 def main():
     status = {
         "finished_at": None,
@@ -226,6 +362,7 @@ def main():
         "repos_seen": 0,
         "repos_pushed": 0,
         "error": None,
+        "warnings": [],
     }
     errors = []
     ib = None
@@ -242,105 +379,17 @@ def main():
             updated_repos = []
             for owner, repo, token in targets:
                 print(f"Processing {owner}/{repo}")
-                sha = None
+                # Anything unexpected stays inside this repo. The next student
+                # still gets prices.
                 try:
-                    data, sha = get_file(owner, repo, "price_history.json", token)
-                except requests.HTTPError as exc:
-                    if exc.response is not None and exc.response.status_code == 404:
-                        import random
-                        symbol, conid, name = random.choice(SEED_CONIDS)
-                        print(f"  no price_history.json — seeding with {symbol} ({conid}, {name})")
-                        data = {
-                            str(conid): {
-                                "tracked": True,
-                                "name": name,
-                                "price_history": {},
-                            }
-                        }
-                    else:
-                        print(f"  ERROR reading price_history.json: {exc}")
-                        status["github_ok"] = False
-                        errors.append(f"{owner}/{repo}: read failed")
-                        continue
+                    assets = process_repo(ib, owner, repo, token, errors, status)
                 except Exception as exc:
-                    print(f"  ERROR reading price_history.json: {exc}")
                     status["github_ok"] = False
-                    errors.append(f"{owner}/{repo}: read failed")
+                    errors.append(f"{owner}/{repo}: {type(exc).__name__}")
+                    print(f"  ERROR: {type(exc).__name__}: {exc}")
                     continue
-
-                changed = False
-                for conid, info in data.items():
-                    if not info.get("tracked"):
-                        continue
-
-                    contract = Contract(conId=int(conid))
-                    ib.qualifyContracts(contract)
-
-                    history = info.get("price_history", {})
-                    if not isinstance(history, dict):
-                        history = {}
-                        info["price_history"] = history
-                    end = datetime.now()
-                    today = end.date()
-                    before = json.dumps(history, sort_keys=True)
-                    try:
-                        start = request_start(history, today)
-                        if start is None:
-                            print(f"  {conid}: up to date")
-                        else:
-                            span = (today - start).days + 1
-                            if span > 365:
-                                print(f"  {conid}: gap is {span} days; requesting the latest 365")
-                                span = 365
-                            print(f"  {conid}: requesting {span} day(s) ending {today}")
-                            bars = ib.reqHistoricalData(
-                                contract,
-                                endDateTime=end,
-                                durationStr=f"{span} D",
-                                barSizeSetting=BAR_SIZE,
-                                whatToShow="TRADES",
-                                useRTH=True,
-                                formatDate=1,
-                            )
-                            for bar in bars:
-                                date_str = bar.date.strftime("%Y-%m-%d")
-                                history[date_str] = {
-                                    "open": bar.open,
-                                    "high": bar.high,
-                                    "low": bar.low,
-                                    "close": bar.close,
-                                    "volume": bar.volume,
-                                }
-                            info["price_history"] = history
-                            if json.dumps(history, sort_keys=True) != before:
-                                changed = True
-                    except Exception as exc:
-                        status["github_ok"] = False
-                        errors.append(f"{owner}/{repo} {conid}: price request failed")
-                        print(f"  ERROR requesting {conid}: {exc}")
-
-                if not changed:
-                    print("  no GitHub update needed")
-                    continue
-
-                updated = json.dumps(data, indent=2)
-                try:
-                    put_file(
-                        owner, repo, "price_history.json", updated, sha,
-                        f"Update price history {datetime.now():%Y-%m-%d}",
-                        token,
-                    )
-                    print("  pushed updated price_history.json")
-                    assets = []
-                    for cid, info in data.items():
-                        nm = info.get("name", "")
-                        assets.append(f"{cid} ({nm})" if nm else cid)
+                if assets is not None:
                     updated_repos.append((owner, repo, assets))
-                    status["repos_pushed"] += 1
-                except Exception as exc:
-                    status["github_ok"] = False
-                    errors.append(f"{owner}/{repo}: push failed")
-                    print(f"  ERROR pushing: {exc}")
 
             print()
             print("=== Summary ===")
@@ -350,6 +399,10 @@ def main():
                 for owner, repo, conids in updated_repos:
                     print(f"  {owner}/{repo}: {', '.join(conids)}")
             print(f"Total: {status['repos_pushed']} repo(s) pushed")
+            if status["warnings"]:
+                print(f"Warnings ({len(status['warnings'])}):")
+                for w in status["warnings"]:
+                    print(f"  {w}")
     except Exception as exc:
         errors.append(str(exc))
         print(f"ERROR: {exc}")
@@ -361,6 +414,7 @@ def main():
                 pass
         if errors:
             status["error"] = "; ".join(errors)[:500]
+        status["warnings"] = status["warnings"][:50]
         try:
             write_status(status)
             print(f"Wrote {PRICE_RUN_FILE}")
