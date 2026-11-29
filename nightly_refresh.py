@@ -12,6 +12,7 @@ to docs/ so GitHub Pages can display them:
 
 import os
 import sys
+import time
 from datetime import datetime, timedelta
 
 import lseg.data as ld
@@ -131,6 +132,36 @@ def get_spot(ric: str = "AAPL.O") -> float:
     )
 
 
+def fetch_open_interest(rics: list[str], start: str, end: str,
+                        chunk: int = 40, attempts: int = 3) -> pd.DataFrame:
+    """TR.OPENINTEREST for many RICs, in small requests.
+
+    One request for all ~150 contracts timed out ("The read operation timed
+    out") on 10 of 12 nights in November. Smaller requests with a retry stay
+    inside LSEG's server timeout. A chunk that still fails after the retries
+    raises, so the run fails visibly rather than plotting a partial chain.
+    """
+    frames = []
+    batches = [rics[i:i + chunk] for i in range(0, len(rics), chunk)]
+    for n, part in enumerate(batches, 1):
+        for attempt in range(1, attempts + 1):
+            try:
+                frames.append(ld.get_data(
+                    universe=part,
+                    fields=["TR.OPENINTEREST"],
+                    parameters={"SDate": start, "EDate": end, "Frq": "D"},
+                ))
+                break
+            except Exception as exc:
+                print(f"  OI batch {n}/{len(batches)} attempt {attempt} failed: {exc}")
+                if attempt == attempts:
+                    raise
+                time.sleep(10 * attempt)
+        time.sleep(1)  # stay well under LSEG's 5 requests per second
+    print(f"  OI fetched in {len(batches)} batch(es) of up to {chunk}")
+    return pd.concat(frames, ignore_index=True)
+
+
 def main() -> None:
     session = open_lseg_session()
     try:
@@ -174,11 +205,7 @@ def main() -> None:
         start = (datetime.now() - timedelta(days=3)).strftime("%Y-%m-%d")
         print(f"Fetching OI {start} \u2192 {end}")
 
-        oi = ld.get_data(
-            universe=multi["RIC"].tolist(),
-            fields=["TR.OPENINTEREST"],
-            parameters={"SDate": start, "EDate": end, "Frq": "D"},
-        )
+        oi = fetch_open_interest(multi["RIC"].tolist(), start, end)
         oi = oi.dropna(subset=["Open Interest"])
         latest = oi.groupby("Instrument", as_index=False).tail(1)
 

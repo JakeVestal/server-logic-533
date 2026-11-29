@@ -3,8 +3,13 @@ name: Nightly OI refresh
 on:
   workflow_dispatch:
   schedule:
-    # 03:00 UTC = 10pm EST / 11pm EDT. Runs every night.
-    - cron: "0 3 * * *"
+    # 07:41 UTC = 2:41am EST / 3:41am EDT. Runs every night.
+    # This job shares the LSEG login with Sanji's 22:00 ET order run, so it
+    # must not run near then. GitHub starts schedules late under load (in
+    # November the 03:00 UTC schedule ran 7-10 hours late), worst at the top
+    # of the hour, hence the odd minute. Even 10 hours late this lands by
+    # ~1pm ET, well clear of 22:00 ET.
+    - cron: "41 7 * * *"
 
 concurrency:
   group: oi-plots

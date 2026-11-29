@@ -16,7 +16,7 @@ This file names paths and secret names. It does not contain tokens, passwords, p
 
 ## What is on a clock
 
-One cron job on Luffy runs the price job. The line is not in git. Separately, the GitHub workflow `oi-plots.yml` (Nightly OI refresh) runs on its own schedule at 03:00 UTC on GitHub, not on Luffy, and uses the same LSEG login as the Luffy scripts. On a host whose clock is America/New_York, the cron line is:
+One cron job on Luffy runs the price job. The line is not in git. Separately, the GitHub workflow `oi-plots.yml` (Nightly OI refresh) runs on its own schedule at 07:41 UTC on GitHub, not on Luffy, and uses the same LSEG login as the Luffy scripts. GitHub often starts it hours late. Sanji's order run will be at 22:00 America/New_York on market days, and nothing else that uses LSEG may be scheduled near it. On a host whose clock is America/New_York, the cron line is:
 
 ```
 0 16 * * 1-5 /opt/trading/update_price_history.sh >> /var/log/update-price-history.log 2>&1

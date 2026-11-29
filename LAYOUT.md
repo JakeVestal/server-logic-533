@@ -97,7 +97,7 @@ These run on Luffy itself, not in a container, straight from the checkout at `/o
 | `host_files/ibgateway_session.sh` | Gateway start and stop helpers. The afternoon job does not use them. |
 | `robin/NNN-*.sql` | Forward migrations, applied by hand. |
 | `nightly_refresh.py` | AAPL open-interest plots. Runs on GitHub Actions, not Luffy. |
-| `.github/workflows/oi-plots.yml` | Nightly OI refresh at 03:00 UTC. Uses the LSEG Actions secrets. |
+| `.github/workflows/oi-plots.yml` | Nightly OI refresh at 07:41 UTC, often hours late. Uses the LSEG Actions secrets. |
 | `.github/workflows/pages.yml` | Pages deploy. |
 | `CLAUDE.md` | How we work on this repo. |
 
