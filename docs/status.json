@@ -1,5 +1,5 @@
 {
-  "probed_at": "2026-12-01T21:02:08Z",
+  "probed_at": "2026-12-03T21:01:57Z",
   "ok": true,
   "host": "luffy",
   "repos": [
@@ -98,8 +98,8 @@
       "username": "nilsbln4",
       "repo": "535",
       "url": "https://github.com/nilsbln4/535",
-      "last_push": "2026-12-01T21:01:26Z",
-      "connected": true
+      "last_push": null,
+      "connected": false
     },
     {
       "username": "chuyuqin",
